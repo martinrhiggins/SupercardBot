@@ -22,17 +22,11 @@ client.on(Events.InteractionCreate, async (interaction) => {
     if (interaction.isChatInputCommand()) {
       const cmd = byName.get(interaction.commandName);
       if (cmd) await cmd.execute(interaction, ctx);
-    } else if (interaction.isAutocomplete()) {
-      const cmd = byName.get(interaction.commandName);
-      if (cmd?.autocomplete) await cmd.autocomplete(interaction, ctx);
-      else await interaction.respond([]);
-      return;
     } else if (interaction.isButton() && interaction.customId.startsWith('checkin:')) {
       await handleCheckinButton(interaction, ctx);
     }
   } catch (err) {
     console.error(err);
-    if (interaction.isAutocomplete()) return;
     const msg = ephemeral('Something went wrong running that. Please tell a leader.');
     if (interaction.isRepliable()) {
       if (interaction.replied || interaction.deferred) await interaction.followUp(msg).catch(() => {});

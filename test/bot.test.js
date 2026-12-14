@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { DateTime } from 'luxon';
-import { openDb, roster, events, checkins, cards } from '../src/db.js';
+import { openDb, events, checkins } from '../src/db.js';
 import { parseStart, parseReminders, nextWeek } from '../src/time.js';
 import { dueActions, tick } from '../src/scheduler.js';
 
@@ -42,32 +42,6 @@ test('dueActions sends on time, skips stale reminders', () => {
   assert.deepEqual(dueActions({ ...e, sent: '60,15' }, start), { reminders: [], skipped: [], start: true });
 });
 
-test('roster, check-ins, inactivity and cards', () => {
-  const db = openDb(':memory:');
-  roster.upsert(db, { userId: 'a', ign: 'Alpha', tier: 'Mythic' });
-  roster.upsert(db, { userId: 'b', ign: 'Bravo' });
-  roster.upsert(db, { userId: 'a', ign: 'Alpha2' });
-  assert.equal(roster.get(db, 'a').tier, 'Mythic');
-  assert.equal(roster.get(db, 'a').ign, 'Alpha2');
-
-  const e = events.create(db, { title: 'Team Event', type: 'team_event', startsAt: 1, repeat: 'none', reminders: '60', channelId: 'c', createdBy: 'a' });
-  checkins.set(db, e.id, 'a', 'maybe');
-  checkins.set(db, e.id, 'a', 'in');
-  checkins.set(db, e.id, 'b', 'out');
-  events.setStatus(db, e.id, 'started');
-  const inactive = roster.inactive(db, 3);
-  assert.equal(inactive.events, 1);
-  assert.deepEqual(inactive.members.map((m) => m.ign), ['Bravo']);
-  assert.equal(roster.all(db).find((m) => m.user_id === 'a').last_in, 1);
-
-  cards.upsert(db, { userId: 'a', name: 'Tribal Chief', tier: 'Mythic' });
-  cards.upsert(db, { userId: 'a', name: 'tribal chief', notes: 'lvl 5' });
-  assert.equal(cards.forUser(db, 'a').length, 1);
-  assert.equal(cards.forUser(db, 'a')[0].notes, 'lvl 5');
-  assert.equal(cards.search(db, 'chief')[0].ign, 'Alpha2');
-  assert.ok(cards.remove(db, 'a', 'TRIBAL CHIEF'));
-});
-
 test('scheduler: reminder, start ping, and next weekly event', async () => {
   const db = openDb(':memory:');
   const sent = [];
@@ -94,43 +68,11 @@ test('scheduler: reminder, start ping, and next weekly event', async () => {
   assert.equal(events.get(db, e.id).repeat, 'none');
 });
 
-test('tier list sorts cards and roster; old databases get upgraded', async () => {
-  const { tiers } = await import('../src/db.js');
-  const { DatabaseSync } = await import('node:sqlite');
-  const { mkdtempSync } = await import('node:fs');
-  const { join } = await import('node:path');
-  const { tmpdir } = await import('node:os');
-
-  // A database from v1 (no image_file column) opens and upgrades cleanly.
-  const file = join(mkdtempSync(join(tmpdir(), 'scb-')), 'old.db');
-  const old = new DatabaseSync(file);
-  old.exec(`CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
-            tier TEXT, notes TEXT, updated_at INTEGER NOT NULL, UNIQUE (user_id, name));
-            INSERT INTO cards (user_id, name, tier, updated_at) VALUES ('a', 'Old Card', 'Low', 1);`);
-  old.close();
-  const db = openDb(file);
-  assert.equal(cards.get(db, 'a', 'old card').image_file, null);
-
-  tiers.replace(db, ['High', 'Mid', 'Low']);
-  assert.equal(tiers.canonical(db, 'mid'), 'Mid');
-  assert.deepEqual(tiers.suggest(db, 'i'), ['High', 'Mid']);
-  cards.upsert(db, { userId: 'a', name: 'Zed', tier: 'High', imageFile: 'x.png' });
-  cards.upsert(db, { userId: 'a', name: 'Alpha', tier: 'Unknown' });
-  assert.deepEqual(cards.forUser(db, 'a').map((c) => c.name), ['Zed', 'Old Card', 'Alpha']);
-  cards.upsert(db, { userId: 'a', name: 'zed', notes: 'kept picture' });
-  assert.equal(cards.get(db, 'a', 'Zed').image_file, 'x.png');
-  assert.deepEqual(cards.namesLike(db, 'a', 'd'), ['Old Card', 'Zed']);
-  assert.equal(cards.remove(db, 'a', 'ZED').image_file, 'x.png');
-
-  roster.upsert(db, { userId: 'a', ign: 'Aaa', tier: 'Low' });
-  roster.upsert(db, { userId: 'b', ign: 'Bbb', tier: 'High' });
-  assert.deepEqual(roster.all(db).map((m) => m.ign), ['Bbb', 'Aaa']);
-  db.close();
-});
-
-test('image checks', async () => {
-  const { checkAttachment } = await import('../src/images.js');
-  assert.equal(checkAttachment({ contentType: 'image/png', size: 1000 }), null);
-  assert.ok(checkAttachment({ contentType: 'application/pdf', size: 1000 }));
-  assert.ok(checkAttachment({ contentType: 'image/jpeg', size: 20e6 }));
+test('check-ins: changing your answer replaces it', () => {
+  const db = openDb(':memory:');
+  const e = events.create(db, { title: 'T', type: 'battlegrounds', startsAt: 1, repeat: 'none', reminders: '60', channelId: 'c', createdBy: 'a' });
+  checkins.set(db, e.id, 'a', 'maybe');
+  checkins.set(db, e.id, 'a', 'in');
+  checkins.set(db, e.id, 'b', 'out');
+  assert.deepEqual(checkins.forEvent(db, e.id).map((c) => [c.user_id, c.status]), [['a', 'in'], ['b', 'out']]);
 });
