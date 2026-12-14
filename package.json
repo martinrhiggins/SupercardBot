@@ -1,0 +1,17 @@
+{
+  "name": "supercardbot",
+  "version": "1.0.0",
+  "description": "A Discord bot to help run a WWE Supercard team: roster, events, check-ins and card notes.",
+  "type": "module",
+  "main": "src/index.js",
+  "engines": { "node": ">=22.13" },
+  "scripts": {
+    "deploy": "node --env-file=.env --no-warnings=ExperimentalWarning src/deploy-commands.js",
+    "start": "node --env-file=.env --no-warnings=ExperimentalWarning src/index.js",
+    "test": "node --no-warnings=ExperimentalWarning --test test/*.test.js"
+  },
+  "dependencies": {
+    "discord.js": "^14.28.1",
+    "luxon": "^3.7.2"
+  }
+}
