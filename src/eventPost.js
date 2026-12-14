@@ -32,6 +32,7 @@ export function buildEventMessage(db, event) {
     .setDescription(clip([
       statusLine,
       event.repeat === 'weekly' ? '🔁 Repeats weekly' : null,
+      event.result ? `🏆 **Result:** ${event.result}${event.points !== null && event.points !== undefined ? ` · ${event.points} pts` : ''}${event.result_notes ? ` · _${event.result_notes}_` : ''}` : null,
       '',
       `**${LABELS.in} (${by.in.length})**`, by.in.join(', ') || '_nobody yet_',
       `**${LABELS.maybe} (${by.maybe.length})**`, by.maybe.join(', ') || '_nobody_',
