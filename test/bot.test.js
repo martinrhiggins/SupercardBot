@@ -93,3 +93,44 @@ test('scheduler: reminder, start ping, and next weekly event', async () => {
   assert.equal(DateTime.fromMillis(next[0].starts_at, { zone: Z }).toFormat('yyyy-MM-dd HH:mm'), '2026-12-21 22:00');
   assert.equal(events.get(db, e.id).repeat, 'none');
 });
+
+test('tier list sorts cards and roster; old databases get upgraded', async () => {
+  const { tiers } = await import('../src/db.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const { mkdtempSync } = await import('node:fs');
+  const { join } = await import('node:path');
+  const { tmpdir } = await import('node:os');
+
+  // A database from v1 (no image_file column) opens and upgrades cleanly.
+  const file = join(mkdtempSync(join(tmpdir(), 'scb-')), 'old.db');
+  const old = new DatabaseSync(file);
+  old.exec(`CREATE TABLE cards (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id TEXT NOT NULL, name TEXT NOT NULL COLLATE NOCASE,
+            tier TEXT, notes TEXT, updated_at INTEGER NOT NULL, UNIQUE (user_id, name));
+            INSERT INTO cards (user_id, name, tier, updated_at) VALUES ('a', 'Old Card', 'Low', 1);`);
+  old.close();
+  const db = openDb(file);
+  assert.equal(cards.get(db, 'a', 'old card').image_file, null);
+
+  tiers.replace(db, ['High', 'Mid', 'Low']);
+  assert.equal(tiers.canonical(db, 'mid'), 'Mid');
+  assert.deepEqual(tiers.suggest(db, 'i'), ['High', 'Mid']);
+  cards.upsert(db, { userId: 'a', name: 'Zed', tier: 'High', imageFile: 'x.png' });
+  cards.upsert(db, { userId: 'a', name: 'Alpha', tier: 'Unknown' });
+  assert.deepEqual(cards.forUser(db, 'a').map((c) => c.name), ['Zed', 'Old Card', 'Alpha']);
+  cards.upsert(db, { userId: 'a', name: 'zed', notes: 'kept picture' });
+  assert.equal(cards.get(db, 'a', 'Zed').image_file, 'x.png');
+  assert.deepEqual(cards.namesLike(db, 'a', 'd'), ['Old Card', 'Zed']);
+  assert.equal(cards.remove(db, 'a', 'ZED').image_file, 'x.png');
+
+  roster.upsert(db, { userId: 'a', ign: 'Aaa', tier: 'Low' });
+  roster.upsert(db, { userId: 'b', ign: 'Bbb', tier: 'High' });
+  assert.deepEqual(roster.all(db).map((m) => m.ign), ['Bbb', 'Aaa']);
+  db.close();
+});
+
+test('image checks', async () => {
+  const { checkAttachment } = await import('../src/images.js');
+  assert.equal(checkAttachment({ contentType: 'image/png', size: 1000 }), null);
+  assert.ok(checkAttachment({ contentType: 'application/pdf', size: 1000 }));
+  assert.ok(checkAttachment({ contentType: 'image/jpeg', size: 20e6 }));
+});

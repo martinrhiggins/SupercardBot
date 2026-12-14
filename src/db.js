@@ -44,7 +44,14 @@ export function openDb(path) {
       updated_at INTEGER NOT NULL,
       UNIQUE (user_id, name)
     );
+    CREATE TABLE IF NOT EXISTS tiers (
+      position INTEGER PRIMARY KEY,           -- 1 = highest
+      name     TEXT NOT NULL UNIQUE COLLATE NOCASE
+    );
   `);
+  // Upgrades for databases created by earlier versions.
+  const cardCols = db.prepare('PRAGMA table_info(cards)').all().map((c) => c.name);
+  if (!cardCols.includes('image_file')) db.exec('ALTER TABLE cards ADD COLUMN image_file TEXT');
   return db;
 }
 
@@ -74,7 +81,8 @@ export const roster = {
         SELECT MAX(e.starts_at) FROM checkins c JOIN events e ON e.id = c.event_id
         WHERE c.user_id = m.user_id AND c.status = 'in' AND e.status = 'started'
       ) AS last_in
-      FROM members m ORDER BY m.ign COLLATE NOCASE`).all();
+      FROM members m LEFT JOIN tiers t ON t.name = m.tier
+      ORDER BY COALESCE(t.position, 9999), m.ign COLLATE NOCASE`).all();
   },
   inactive(db, lastN) {
     // Members who did not check "in" to any of the last N started events.
@@ -135,20 +143,60 @@ export const checkins = {
 
 // ---------- Cards ----------
 export const cards = {
-  upsert(db, { userId, name, tier = null, notes = null }) {
-    db.prepare(`INSERT INTO cards (user_id, name, tier, notes, updated_at) VALUES (?, ?, ?, ?, ?)
+  upsert(db, { userId, name, tier = null, notes = null, imageFile = null }) {
+    db.prepare(`INSERT INTO cards (user_id, name, tier, notes, image_file, updated_at) VALUES (?, ?, ?, ?, ?, ?)
                 ON CONFLICT (user_id, name) DO UPDATE SET tier = COALESCE(excluded.tier, tier),
-                notes = COALESCE(excluded.notes, notes), updated_at = excluded.updated_at`)
-      .run(userId, name.trim(), tier, notes, Date.now());
+                notes = COALESCE(excluded.notes, notes), image_file = COALESCE(excluded.image_file, image_file),
+                updated_at = excluded.updated_at`)
+      .run(userId, name.trim(), tier, notes, imageFile, Date.now());
+    return this.get(db, userId, name);
+  },
+  get(db, userId, name) {
+    return db.prepare('SELECT * FROM cards WHERE user_id = ? AND name = ?').get(userId, name.trim());
   },
   remove(db, userId, name) {
-    return db.prepare('DELETE FROM cards WHERE user_id = ? AND name = ?').run(userId, name.trim()).changes > 0;
+    const card = this.get(db, userId, name);
+    if (!card) return null;
+    db.prepare('DELETE FROM cards WHERE id = ?').run(card.id);
+    return card;
   },
   forUser(db, userId) {
-    return db.prepare('SELECT * FROM cards WHERE user_id = ? ORDER BY name COLLATE NOCASE').all(userId);
+    return db.prepare(`SELECT c.* FROM cards c LEFT JOIN tiers t ON t.name = c.tier
+                       WHERE c.user_id = ? ORDER BY COALESCE(t.position, 9999), c.name COLLATE NOCASE`).all(userId);
+  },
+  namesLike(db, userId, text) {
+    return db.prepare(`SELECT name FROM cards WHERE user_id = ? AND name LIKE ? ORDER BY name COLLATE NOCASE LIMIT 25`)
+      .all(userId, `%${text}%`).map((r) => r.name);
   },
   search(db, text) {
     return db.prepare(`SELECT c.*, m.ign FROM cards c LEFT JOIN members m ON m.user_id = c.user_id
-                       WHERE c.name LIKE ? ORDER BY c.name COLLATE NOCASE`).all(`%${text.trim()}%`);
+                       LEFT JOIN tiers t ON t.name = c.tier
+                       WHERE c.name LIKE ? ORDER BY COALESCE(t.position, 9999), c.name COLLATE NOCASE`).all(`%${text.trim()}%`);
+  },
+};
+
+// ---------- Team tier list (highest first) ----------
+export const tiers = {
+  all(db) {
+    return db.prepare('SELECT * FROM tiers ORDER BY position').all();
+  },
+  replace(db, names) {
+    db.exec('BEGIN');
+    try {
+      db.exec('DELETE FROM tiers');
+      const ins = db.prepare('INSERT INTO tiers (position, name) VALUES (?, ?)');
+      names.forEach((n, i) => ins.run(i + 1, n));
+      db.exec('COMMIT');
+    } catch (err) {
+      db.exec('ROLLBACK');
+      throw err;
+    }
+  },
+  /** Return the official spelling of a tier, if it's on the list. */
+  canonical(db, name) {
+    return db.prepare('SELECT name FROM tiers WHERE name = ?').get(name?.trim() ?? '')?.name ?? null;
+  },
+  suggest(db, text) {
+    return db.prepare('SELECT name FROM tiers WHERE name LIKE ? ORDER BY position LIMIT 25').all(`%${text}%`).map((r) => r.name);
   },
 };

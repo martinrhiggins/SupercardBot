@@ -1,5 +1,5 @@
 import { SlashCommandBuilder, EmbedBuilder } from 'discord.js';
-import { roster } from '../db.js';
+import { roster, tiers } from '../db.js';
 import { ts } from '../time.js';
 import { clip, denyIfNotLeader, ephemeral } from '../util.js';
 
@@ -8,14 +8,14 @@ export const data = new SlashCommandBuilder()
   .setDescription('Team roster')
   .addSubcommand((s) => s.setName('join').setDescription('Add yourself to the roster (or update your details)')
     .addStringOption((o) => o.setName('ign').setDescription('Your in-game name').setRequired(true).setMaxLength(40))
-    .addStringOption((o) => o.setName('tier').setDescription('Your current tier, e.g. Mythic').setMaxLength(30))
+    .addStringOption((o) => o.setName('tier').setDescription('Your current tier').setMaxLength(30).setAutocomplete(true))
     .addStringOption((o) => o.setName('timezone').setDescription('e.g. UK, EST, Sydney').setMaxLength(30)))
   .addSubcommand((s) => s.setName('leave').setDescription('Remove yourself from the roster'))
   .addSubcommand((s) => s.setName('view').setDescription('Show the whole roster'))
   .addSubcommand((s) => s.setName('edit').setDescription('Leaders: add or edit a member')
     .addUserOption((o) => o.setName('member').setDescription('Discord member').setRequired(true))
     .addStringOption((o) => o.setName('ign').setDescription('In-game name').setMaxLength(40))
-    .addStringOption((o) => o.setName('tier').setDescription('Tier').setMaxLength(30))
+    .addStringOption((o) => o.setName('tier').setDescription('Tier').setMaxLength(30).setAutocomplete(true))
     .addStringOption((o) => o.setName('timezone').setDescription('Timezone').setMaxLength(30))
     .addStringOption((o) => o.setName('notes').setDescription('Leader notes').setMaxLength(200)))
   .addSubcommand((s) => s.setName('remove').setDescription('Leaders: remove a member')
@@ -30,7 +30,7 @@ export async function execute(interaction, { db }) {
     const { created } = roster.upsert(db, {
       userId: interaction.user.id,
       ign: interaction.options.getString('ign', true),
-      tier: interaction.options.getString('tier'),
+      tier: tierOf(db, interaction),
       timezone: interaction.options.getString('timezone'),
     });
     return interaction.reply(ephemeral(created ? "You're on the roster. 💪" : 'Your roster details are updated.'));
@@ -61,7 +61,7 @@ export async function execute(interaction, { db }) {
     if (!ign) return interaction.reply(ephemeral(`${user} isn't on the roster yet, so please give their in-game name too.`));
     roster.upsert(db, {
       userId: user.id, ign,
-      tier: interaction.options.getString('tier'),
+      tier: tierOf(db, interaction),
       timezone: interaction.options.getString('timezone'),
       notes: interaction.options.getString('notes'),
     });
@@ -81,4 +81,15 @@ export async function execute(interaction, { db }) {
     const list = members.map((m) => `• **${m.ign}** <@${m.user_id}>${m.notes ? ` · ${m.notes}` : ''}`).join('\n');
     return interaction.reply(ephemeral(clip(`Not "in" for any of the last ${events} events:\n${list}`, 1900)));
   }
+}
+
+const tierOf = (db, interaction) => {
+  const raw = interaction.options.getString('tier');
+  return raw ? (tiers.canonical(db, raw) ?? raw.trim()) : null;
+};
+
+export async function autocomplete(interaction, { db }) {
+  const focused = interaction.options.getFocused(true);
+  const choices = focused.name === 'tier' ? tiers.suggest(db, focused.value) : [];
+  await interaction.respond(choices.map((n) => ({ name: n, value: n })));
 }
